@@ -51,6 +51,12 @@ ExecStart=-{{ devture_systemd_docker_base_host_command_docker }} run \
       {{ arg }} \
       {% endfor %}
 
+{% if restic_container_network != 'host' %}
+{% for network in restic_container_additional_networks %}
+ExecStartPre={{ devture_systemd_docker_base_host_command_docker }} network connect {{ network }} {{ restic_identifier }}
+{% endfor %}
+{% endif %}
+
 ExecStop=-{{ devture_systemd_docker_base_host_command_sh }} -c '{{ devture_systemd_docker_base_host_command_docker }} stop -t {{ devture_systemd_docker_base_container_stop_grace_time_seconds }} {{ restic_identifier }} 2>/dev/null || true'
 ExecStop=-{{ devture_systemd_docker_base_host_command_sh }} -c '{{ devture_systemd_docker_base_host_command_docker }} rm {{ restic_identifier }} 2>/dev/null || true'
 SyslogIdentifier={{ restic_identifier }}
