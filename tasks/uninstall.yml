@@ -48,6 +48,7 @@
               {{ restic_container_network }}
           register: restic_network_deletion_result
           changed_when: restic_container_network in restic_network_deletion_result.stdout
+          failed_when: restic_network_deletion_result.rc != 0 and 'not found' not in restic_network_deletion_result.stderr
 
     - name: Ensure restic path does not exist
       ansible.builtin.file:
