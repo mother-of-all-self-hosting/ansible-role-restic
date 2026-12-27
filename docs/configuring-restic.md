@@ -70,7 +70,7 @@ restic_environment_variables_restic_password: ""
 It is necessary to mount a data path for backing up data with the following configuration on your `vars.yml` file:
 
 ```yaml
-restic_container_additional_volumes_auto:
+restic_container_additional_volumes_custom:
   - type: bind
     src: PATH_TO_MOUNT_FOR_BACKUP
     dst: /data
