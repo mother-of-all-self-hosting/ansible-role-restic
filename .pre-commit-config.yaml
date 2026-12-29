@@ -47,10 +47,6 @@ repos:
     rev: v6.2.0
     hooks:
       - id: reuse
-  - repo: https://github.com/etkecc/agru
-    rev: v0.4.0
-    hooks:
-      - id: agru
   - repo: https://github.com/ansible/ansible-lint
     rev: v26.6.0
     hooks:
