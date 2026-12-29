@@ -23,9 +23,9 @@ Type=oneshot
 Environment="HOME={{ devture_systemd_docker_base_systemd_unit_home_path }}"
 ExecStartPre={{ devture_systemd_docker_base_host_command_sh }} -c '{{ restic_container_cleanup_command | trim | replace("\n", " ") }}'
 
-ExecStart=-{{ devture_systemd_docker_base_host_command_docker }} run \
+ExecStartPre={{ devture_systemd_docker_base_host_command_docker }} create \
       --rm \
-      --name {{ restic_identifier }} \
+      --name={{ restic_identifier }} \
       --hostname={{ restic_container_hostname }} \
       --log-driver=none \
       --user=0:0 \
@@ -56,6 +56,8 @@ ExecStart=-{{ devture_systemd_docker_base_host_command_docker }} run \
 ExecStartPre={{ devture_systemd_docker_base_host_command_docker }} network connect {{ network }} {{ restic_identifier }}
 {% endfor %}
 {% endif %}
+
+ExecStart=-{{ devture_systemd_docker_base_host_command_docker }} start --attach {{ restic_identifier }}
 
 ExecStop=-{{ devture_systemd_docker_base_host_command_sh }} -c '{{ devture_systemd_docker_base_host_command_docker }} stop -t {{ restic_container_stop_grace_time_seconds }} {{ restic_identifier }} 2>/dev/null || true'
 ExecStop=-{{ devture_systemd_docker_base_host_command_sh }} -c '{{ devture_systemd_docker_base_host_command_docker }} rm {{ restic_identifier }} 2>/dev/null || true'
