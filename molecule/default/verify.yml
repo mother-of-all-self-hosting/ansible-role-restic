@@ -251,3 +251,61 @@
         - name: Fail because verification did not pass
           ansible.builtin.fail:
             msg: "restic verification failed. The systemd service log is printed above."
+
+- name: Uninstall restic
+  hosts: all
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Ensure the restic timer is started again
+      ansible.builtin.systemd_service:
+        name: restic.timer
+        state: started
+
+    - name: Include the roles the role depends on
+      ansible.builtin.include_role:
+        name: "{{ role_name }}"
+        public: true
+      loop:
+        - com.devture.ansible.role.playbook_help
+        - com.devture.ansible.role.systemd_docker_base
+      loop_control:
+        loop_var: role_name
+
+    - name: Run the role with restic disabled
+      ansible.builtin.include_role:
+        name: "{{ lookup('env', 'MOLECULE_PROJECT_DIRECTORY') | basename }}"
+      vars:
+        restic_enabled: false
+
+    - name: Read what systemd still knows about restic
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ActiveState
+          - --value
+          - restic.timer
+          - restic.service
+      register: restic_units_after
+      changed_when: false
+
+    - name: Look for files that restic left behind
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: restic_files_after
+      loop:
+        - /restic
+        - /etc/systemd/system/restic.service
+        - /etc/systemd/system/restic.timer
+        - /etc/systemd/system/timers.target.wants/restic.timer
+
+    - name: Assert nothing of restic is left
+      ansible.builtin.assert:
+        that:
+          - "'active' not in restic_units_after.stdout_lines"
+          - restic_files_after.results | map(attribute='stat.exists') | select | list | length == 0
+        fail_msg: >-
+          restic.timer and restic.service are {{ restic_units_after.stdout_lines | select | join(' and ') }}, and these files exist:
+          {{ restic_files_after.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}
+        success_msg: "The timer and the service are stopped, and their files are gone"

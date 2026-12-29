@@ -13,12 +13,15 @@
 - name: Uninstall restic systemd services and files
   when: restic_service_stat.stat.exists | bool
   block:
-    - name: Ensure restic systemd service is stopped
+    - name: Ensure restic systemd services are stopped
       ansible.builtin.service:
-        name: "{{ restic_identifier }}"
+        name: "{{ item }}"
         state: stopped
         enabled: false
         daemon_reload: true
+      with_items:
+        - "{{ restic_identifier }}.timer"
+        - "{{ restic_identifier }}.service"
 
     - name: Ensure restic systemd service does not exist
       ansible.builtin.file:

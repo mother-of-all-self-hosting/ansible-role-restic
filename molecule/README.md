@@ -52,7 +52,7 @@ The repository is created with the role's own command tasks (`--tags=command-res
 
 The scenario then checks that restic exited with status 0, that the snapshots carry the configured host name, path, tag, time zone and the version pinned in `defaults/main.yml`, that the latest one holds the seeded file and not the excluded one, that the file read back out of it has the seeded content, and that restic finds no errors in the repository.
 
-With a wrong password, both the service and the command tasks have to report a failure.
+With a wrong password, both the service and the command tasks have to report a failure. At the end, the role uninstalls restic, which has to stop the timer too.
 
 ## Running
 
