@@ -51,13 +51,23 @@
   failed_when: false
   no_log: true
 
+- name: Fail if the restic command failed
+  ansible.builtin.fail:
+    msg: "restic exited with status {{ restic_command_result.rc }}: {{ [restic_command_result.stdout, restic_command_result.stderr] | reject('equalto', '') | join('\n') }}"
+  when: restic_command_result.rc != 0
+
 - name: Display restic command result
   ansible.builtin.set_fact:
     devture_playbook_runtime_messages_list: |
       {{
         devture_playbook_runtime_messages_list | default([])
         +
-        [
-          restic_command_result.stdout
-        ]
+        (
+          [
+            restic_command_result.stdout,
+            restic_command_result.stderr
+          ]
+          | reject('equalto', '')
+          | list
+        )
       }}

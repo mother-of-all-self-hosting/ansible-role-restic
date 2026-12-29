@@ -29,10 +29,8 @@
 
     - name: Assert the restic repository was created
       ansible.builtin.assert:
-        that:
-          - restic_command_result.rc == 0
-          - "'created restic repository' in restic_command_result.stdout"
-        fail_msg: "restic did not create the repository: {{ restic_command_result.stdout }} {{ restic_command_result.stderr }}"
+        that: "'created restic repository' in restic_command_result.stdout"
+        fail_msg: "restic did not create the repository: {{ restic_command_result.stdout }}"
         success_msg: "restic created the repository on the REST server"
 
     # Nothing ever starts the service itself, so a snapshot in the repository

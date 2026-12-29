@@ -83,9 +83,6 @@
           retries: 24
           delay: 5
 
-        # The unit ignores the exit status of restic (`ExecStart=-`), so a
-        # failed backup still counts as a success to systemd. `ExecMainStatus`
-        # is what tells them apart.
         - name: Assert the restic run succeeded
           ansible.builtin.assert:
             that:
@@ -110,7 +107,7 @@
         - name: Assert restic is the version the role pins
           ansible.builtin.assert:
             that: "restic_command_result.stdout.startswith('restic ' ~ restic_defaults.restic_version ~ ' ')"
-            fail_msg: "Expected restic {{ restic_defaults.restic_version }}, got {{ restic_command_result.stdout }} {{ restic_command_result.stderr }}"
+            fail_msg: "Expected restic {{ restic_defaults.restic_version }}, got {{ restic_command_result.stdout }}"
             success_msg: "{{ restic_command_result.stdout }}"
 
         - name: List the snapshots in the restic repository
@@ -122,7 +119,7 @@
 
         - name: Parse the list of snapshots
           ansible.builtin.set_fact:
-            restic_snapshots: "{{ restic_command_result.stdout | from_json if restic_command_result.rc == 0 else [] }}"
+            restic_snapshots: "{{ restic_command_result.stdout | from_json }}"
 
         # The host name matters beyond being tidy: restic only finds the
         # previous snapshot to compare with if it was made by the same host,
@@ -136,7 +133,7 @@
               - restic_snapshots | map(attribute='tags', default=[]) | unique | list == [[restic_molecule_tag]]
               - restic_snapshots | map(attribute='time') | reject('search', '[+]14:00$') | list | length == 0
               - restic_snapshots | map(attribute='program_version') | unique | list == ['restic ' ~ restic_defaults.restic_version]
-            fail_msg: "The snapshots are not what they should be: {{ restic_snapshots }} {{ restic_command_result.stderr }}"
+            fail_msg: "The snapshots are not what they should be: {{ restic_snapshots }}"
             success_msg: "The timer made {{ restic_snapshots | length }} snapshot(s) of /data as host `restic`"
 
         # ------------------------------------------------------------------
@@ -155,7 +152,7 @@
             that:
               - "('/data/' ~ restic_molecule_backed_up_file_name) in restic_command_result.stdout_lines"
               - "('/data/' ~ restic_molecule_excluded_file_name) not in restic_command_result.stdout_lines"
-            fail_msg: "The snapshot does not hold what it should: {{ restic_command_result.stdout_lines }} {{ restic_command_result.stderr }}"
+            fail_msg: "The snapshot does not hold what it should: {{ restic_command_result.stdout_lines }}"
             success_msg: "The snapshot holds {{ restic_molecule_backed_up_file_name }} and not {{ restic_molecule_excluded_file_name }}"
 
         - name: Read the backed up file out of the latest snapshot
@@ -168,7 +165,7 @@
         - name: Assert the restored file holds what was backed up
           ansible.builtin.assert:
             that: restic_command_result.stdout == restic_molecule_canary ~ '-' ~ restic_molecule_backed_up_file_name
-            fail_msg: "The restored file holds something else: {{ restic_command_result.stdout }} {{ restic_command_result.stderr }}"
+            fail_msg: "The restored file holds something else: {{ restic_command_result.stdout }}"
             success_msg: "The restored file holds {{ restic_command_result.stdout }}"
 
         - name: Check the restic repository for errors
@@ -180,11 +177,64 @@
 
         - name: Assert the restic repository has no errors
           ansible.builtin.assert:
-            that:
-              - restic_command_result.rc == 0
-              - "'no errors were found' in restic_command_result.stdout"
-            fail_msg: "The repository has errors: {{ restic_command_result.stdout_lines }} {{ restic_command_result.stderr }}"
+            that: "'no errors were found' in restic_command_result.stdout"
+            fail_msg: "The repository has errors: {{ restic_command_result.stdout_lines }}"
             success_msg: "restic found no errors in the repository"
+
+        # ------------------------------------------------------------------
+        # A failure is reported as one
+        # ------------------------------------------------------------------
+
+        - name: Give restic a wrong password for the repository
+          ansible.builtin.lineinfile:
+            path: /restic/env
+            regexp: "^RESTIC_PASSWORD="
+            line: RESTIC_PASSWORD=not-the-password
+          register: restic_wrong_password
+          failed_when: restic_wrong_password.msg != 'line replaced'
+
+        - name: Run a backup which has to fail
+          ansible.builtin.systemd_service:
+            name: restic.service
+            state: started
+          register: restic_failing_start
+          failed_when: false
+
+        - name: Read the state of the restic service after the failed backup
+          ansible.builtin.systemd_service:
+            name: restic.service
+          register: restic_failed_service
+
+        # 12 is what restic exits with if the password is wrong.
+        - name: Assert the failed backup is a failure to systemd
+          ansible.builtin.assert:
+            that:
+              - restic_failed_service.status.ActiveState == 'failed'
+              - restic_failed_service.status.ExecMainStatus == '12'
+            fail_msg: >-
+              restic.service is {{ restic_failed_service.status.ActiveState }}
+              (ExecMainStatus={{ restic_failed_service.status.ExecMainStatus }}) after a failed backup
+            success_msg: "restic.service has failed with status 12"
+
+        - name: Run a restic command which has to fail
+          block:
+            - name: List the snapshots with the wrong password
+              ansible.builtin.include_role:
+                name: "{{ restic_molecule_role }}"
+                tasks_from: command.yml
+              vars:
+                command: snapshots
+
+            - name: Fail because the restic command did not
+              ansible.builtin.fail:
+                msg: "The role did not report that the command failed"
+
+          rescue:
+            - name: Assert the role reports why the restic command failed
+              ansible.builtin.assert:
+                that: "'wrong password' in ansible_failed_result.msg"
+                fail_msg: "{{ ansible_failed_result.msg }}"
+                success_msg: "{{ ansible_failed_result.msg }}"
 
       rescue:
         # Whatever went wrong, the reason is almost always in the systemd service log.
