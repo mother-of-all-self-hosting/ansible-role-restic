@@ -1,0 +1,97 @@
+# SPDX-FileCopyrightText: 2026 Slavi Pantaleev
+# SPDX-FileCopyrightText: 2026 spatterlight
+# SPDX-FileCopyrightText: 2026 Suguru Hirahara
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+---
+dependency:
+  name: galaxy
+  options:
+    requirements-file: requirements.yml
+    force: true
+driver:
+  name: docker
+platforms:
+  - name: restic-${MOLECULE_DISTRO:-ubuntu2604}-default
+    image: "geerlingguy/docker-${MOLECULE_DISTRO:-ubuntu2604}-ansible:latest"
+    command: ${MOLECULE_DOCKER_COMMAND:-""}
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      # Docker inside the instance stores images via containerd. Its storage
+      # cannot use overlay on top of the instance's own overlay filesystem, so a
+      # volume puts it on a real filesystem.
+      - /var/lib/containerd
+    # Remove volumes along with the instance, so that local runs do not leave
+    # gigabytes behind.
+    keep_volumes: false
+    cgroupns_mode: host
+    privileged: true
+    pre_build_image: true
+provisioner:
+  name: ansible
+  config_options:
+    defaults:
+      callback_result_format: yaml
+  inventory:
+    group_vars:
+      all:
+        # Helper variables
+        restic_debug_service_enabled: false
+
+        # The server that holds the repository. It is only connected to a network
+        # of its own, so restic cannot reach it unless
+        # `restic_container_additional_networks_custom` works.
+        restic_molecule_rest_server_image: docker.io/restic/rest-server:0.15.0
+        restic_molecule_rest_server_identifier: restic-rest-server
+        restic_molecule_rest_server_network: restic-rest-server
+        restic_molecule_rest_server_username: molecule
+        restic_molecule_rest_server_password: molecule-rest-password-58b2fc
+
+        # The directory to back up holds one file that has to come back out of
+        # the repository, and one that has to be kept out of it. A backup which
+        # swallowed everything it was pointed at would pass the first check and
+        # fail the second.
+        restic_molecule_source_path: /restic-source
+        restic_molecule_backed_up_file_name: canary.txt
+        restic_molecule_excluded_file_name: excluded.txt
+        restic_molecule_canary: molecule-restic-canary-9c41d7
+        restic_molecule_tag: molecule-restic-tag
+
+        # Variables for restic
+        restic_uid: 1000
+        restic_gid: 1000
+
+        restic_environment_variables_restic_repository: "rest:http://{{ restic_molecule_rest_server_identifier }}:8000/"
+        restic_environment_variables_restic_password: molecule-password-3e85b0
+        restic_environment_variables_rest_username: "{{ restic_molecule_rest_server_username }}"
+        restic_environment_variables_rest_password: "{{ restic_molecule_rest_server_password }}"
+
+        # restic records the UTC offset along with the time of each snapshot, so
+        # a zone no other machine is likely to be in shows whether
+        # templates/env.j2 reached the container.
+        restic_environment_variables_tz: Pacific/Kiritimati
+
+        restic_container_additional_volumes_custom:
+          - type: bind
+            src: "{{ restic_molecule_source_path }}"
+            dst: /data
+            options: readonly
+
+        restic_container_additional_networks_custom:
+          - "{{ restic_molecule_rest_server_network }}"
+
+        # Appended to the role's own `backup /data`.
+        restic_process_extra_arguments_custom:
+          - "--exclude=/data/{{ restic_molecule_excluded_file_name }}"
+          - "--tag={{ restic_molecule_tag }}"
+
+        # Nothing a real deployment would use, but it makes the timer fire
+        # within a test run.
+        restic_schedule: "*-*-* *:*:00/15"
+        restic_schedule_randomized_delay_sec: 1
+  env:
+    # Workaround for https://github.com/ansible/molecule/issues/4391
+    ANSIBLE_ROLES_PATH: ${MOLECULE_PROJECT_DIRECTORY}/..:/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles:~/.ansible/roles
+verifier:
+  name: ansible

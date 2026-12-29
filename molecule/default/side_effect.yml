@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 Slavi Pantaleev
+# SPDX-FileCopyrightText: 2026 spatterlight
+# SPDX-FileCopyrightText: 2026 Suguru Hirahara
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+---
+- name: Create the restic repository and start the timer
+  hosts: all
+  become: true
+  gather_facts: true
+  tasks:
+    # The role's command tasks use its variables. It carries no tasks of its own.
+    - name: Load the systemd Docker base role's variables
+      ansible.builtin.include_role:
+        name: com.devture.ansible.role.systemd_docker_base
+        public: true
+
+    # The role leaves creating the repository to the user. This goes through the
+    # task file behind `--tags=command-restic`, which is how the documentation
+    # says to run a restic command. It is a side effect rather than a part of
+    # converge, as creating a repository twice is an error.
+    - name: Create the restic repository through the role's own command tasks
+      ansible.builtin.include_role:
+        name: "{{ lookup('env', 'MOLECULE_PROJECT_DIRECTORY') | basename }}"
+        tasks_from: command.yml
+      vars:
+        command: init
+
+    - name: Assert the restic repository was created
+      ansible.builtin.assert:
+        that:
+          - restic_command_result.rc == 0
+          - "'created restic repository' in restic_command_result.stdout"
+        fail_msg: "restic did not create the repository: {{ restic_command_result.stdout }} {{ restic_command_result.stderr }}"
+        success_msg: "restic created the repository on the REST server"
+
+    # Nothing ever starts the service itself, so a snapshot in the repository
+    # proves the whole timer -> service -> restic chain, which is what a
+    # deployment relies on.
+    - name: Ensure the restic timer is started
+      ansible.builtin.systemd_service:
+        name: restic.timer
+        state: started
+        enabled: true
+        daemon_reload: true

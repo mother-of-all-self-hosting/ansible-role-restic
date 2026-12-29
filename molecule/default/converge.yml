@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Slavi Pantaleev
+# SPDX-FileCopyrightText: 2026 spatterlight
+# SPDX-FileCopyrightText: 2026 Suguru Hirahara
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+---
+- name: Install restic for Molecule tests
+  hosts: all
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Ensure the Molecule source directory exists
+      ansible.builtin.file:
+        path: "{{ restic_molecule_source_path }}"
+        state: directory
+        owner: "{{ restic_uid }}"
+        group: "{{ restic_gid }}"
+        mode: "0750"
+
+    - name: Ensure the Molecule source directory holds a file to back up and one to leave out
+      ansible.builtin.copy:
+        dest: "{{ restic_molecule_source_path }}/{{ item }}"
+        content: "{{ restic_molecule_canary }}-{{ item }}\n"
+        owner: "{{ restic_uid }}"
+        group: "{{ restic_gid }}"
+        mode: "0640"
+      loop:
+        - "{{ restic_molecule_backed_up_file_name }}"
+        - "{{ restic_molecule_excluded_file_name }}"
+
+    - name: Include roles for restic Molecule tests
+      ansible.builtin.include_role:
+        name: "{{ role_name }}"
+        public: true
+      loop:
+        - com.devture.ansible.role.playbook_help
+        - com.devture.ansible.role.systemd_docker_base
+        - "{{ lookup('env', 'MOLECULE_PROJECT_DIRECTORY') | basename }}"
+      loop_control:
+        loop_var: role_name

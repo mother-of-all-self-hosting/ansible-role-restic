@@ -22,6 +22,7 @@
   when: restic_enabled | bool
   tags:
     - command-restic
+    - molecule-notest
   block:
     - name: Run restic command
       ansible.builtin.include_tasks: "{{ role_path }}/tasks/command.yml"

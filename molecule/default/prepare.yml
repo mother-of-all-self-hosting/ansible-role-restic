@@ -1,0 +1,73 @@
+# SPDX-FileCopyrightText: 2026 Slavi Pantaleev
+# SPDX-FileCopyrightText: 2026 spatterlight
+# SPDX-FileCopyrightText: 2026 Suguru Hirahara
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+---
+- name: Prepare restic Molecule tests
+  hosts: all
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Ensure apt cache is updated for restic Molecule tests preparation
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 600
+      when: ansible_facts["os_family"] == 'Debian'
+
+    - name: Ensure required packages are installed for restic Molecule tests preparation
+      ansible.builtin.package:
+        name:
+          - python3-requests
+        state: present
+
+    - name: Ensure Docker is installed for restic Molecule tests preparation
+      ansible.builtin.include_role:
+        name: ansible-role-docker
+
+    # Started via the Docker CLI rather than community.docker.docker_container,
+    # because the ansible-lint environment used by pre-commit does not have the
+    # community.docker collection and would fail the playbook syntax check.
+    - name: Ensure the network of the Molecule REST server exists
+      ansible.builtin.command:
+        cmd: docker network create {{ restic_molecule_rest_server_network }}
+      changed_when: true
+
+    - name: Ensure the Molecule REST server is running
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name
+          - "{{ restic_molecule_rest_server_identifier }}"
+          - --network
+          - "{{ restic_molecule_rest_server_network }}"
+          - "{{ restic_molecule_rest_server_image }}"
+      register: restic_molecule_rest_server_result
+      changed_when: true
+      until: restic_molecule_rest_server_result.rc == 0
+      retries: 3
+      delay: 10
+
+    - name: Ensure the Molecule REST server knows the user
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ restic_molecule_rest_server_identifier }}"
+          - create_user
+          - "{{ restic_molecule_rest_server_username }}"
+          - "{{ restic_molecule_rest_server_password }}"
+      register: restic_molecule_rest_server_user_result
+      changed_when: true
+      until: restic_molecule_rest_server_user_result.rc == 0
+      retries: 10
+      delay: 3
+
+    # Otherwise it takes up to 30 seconds until the server notices a new user.
+    - name: Ensure the Molecule REST server reloads its users
+      ansible.builtin.command:
+        cmd: docker kill --signal=HUP {{ restic_molecule_rest_server_identifier }}
+      changed_when: true

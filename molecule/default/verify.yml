@@ -1,0 +1,203 @@
+# SPDX-FileCopyrightText: 2026 Slavi Pantaleev
+# SPDX-FileCopyrightText: 2026 spatterlight
+# SPDX-FileCopyrightText: 2026 Suguru Hirahara
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+---
+- name: Verify restic
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    restic_molecule_role: "{{ lookup('env', 'MOLECULE_PROJECT_DIRECTORY') | basename }}"
+
+  tasks:
+    - name: Verify that restic works
+      block:
+        # The role is not included in this playbook, so its defaults are not in
+        # scope. Reading defaults/main.yml directly ties the version assertion
+        # below.
+        - name: Load the role defaults
+          ansible.builtin.include_vars:
+            file: "{{ lookup('env', 'MOLECULE_PROJECT_DIRECTORY') }}/defaults/main.yml"
+            name: restic_defaults
+
+        # The role's command tasks, which the checks below run restic through,
+        # use its variables. It carries no tasks of its own.
+        - name: Load the systemd Docker base role's variables
+          ansible.builtin.include_role:
+            name: com.devture.ansible.role.systemd_docker_base
+            public: true
+
+        # ------------------------------------------------------------------
+        # The timer is set up as configured, and drives a backup on its own
+        # ------------------------------------------------------------------
+
+        - name: Read the restic timer
+          ansible.builtin.systemd_service:
+            name: restic.timer
+          register: restic_timer
+
+        - name: Assert the restic timer is active and set up as configured
+          ansible.builtin.assert:
+            that:
+              - restic_timer.status.ActiveState == 'active'
+              - restic_timer.status.Unit == 'restic.service'
+              - "('OnCalendar=' ~ restic_schedule ~ ' ') in restic_timer.status.TimersCalendar"
+              - restic_timer.status.RandomizedDelayUSec == restic_schedule_randomized_delay_sec ~ 's'
+            fail_msg: >-
+              restic.timer is {{ restic_timer.status.ActiveState }}, and runs {{ restic_timer.status.Unit }} on
+              {{ restic_timer.status.TimersCalendar }} with a delay of {{ restic_timer.status.RandomizedDelayUSec }}
+            success_msg: "restic.timer runs restic.service on {{ restic_schedule }}"
+
+        # The properties of the unit are reset whenever the timer starts the
+        # next run, so polling them can miss a run. The journal keeps them all.
+        - name: Wait for the timer to drive a restic run to completion (up to 300s)
+          ansible.builtin.command:
+            cmd: journalctl --no-pager --output=cat --unit=restic.service
+          register: restic_log
+          until: "'restic.service: Deactivated successfully.' in restic_log.stdout"
+          retries: 60
+          delay: 5
+          changed_when: false
+
+        - name: Show the restic systemd service log for debugging
+          when: restic_debug_service_enabled | bool
+          ansible.builtin.debug:
+            var: restic_log.stdout_lines
+
+        # The service and the command tasks run their containers under the same
+        # name, and the service removes whatever holds it before it starts.
+        - name: Ensure the restic timer is stopped before the repository is inspected
+          ansible.builtin.systemd_service:
+            name: restic.timer
+            state: stopped
+
+        - name: Wait for the restic service to be idle
+          ansible.builtin.systemd_service:
+            name: restic.service
+          register: restic_service
+          until: restic_service.status.ActiveState in ['inactive', 'failed']
+          retries: 24
+          delay: 5
+
+        # The unit ignores the exit status of restic (`ExecStart=-`), so a
+        # failed backup still counts as a success to systemd. `ExecMainStatus`
+        # is what tells them apart.
+        - name: Assert the restic run succeeded
+          ansible.builtin.assert:
+            that:
+              - restic_service.status.Result == 'success'
+              - restic_service.status.ExecMainStatus == '0'
+            fail_msg: >-
+              restic.service did not succeed
+              (Result={{ restic_service.status.Result }}, ExecMainStatus={{ restic_service.status.ExecMainStatus }})
+            success_msg: "restic.service exited with status 0"
+
+        # ------------------------------------------------------------------
+        # The snapshot was made by the pinned version, as configured
+        # ------------------------------------------------------------------
+
+        - name: Query the version of restic
+          ansible.builtin.include_role:
+            name: "{{ restic_molecule_role }}"
+            tasks_from: command.yml
+          vars:
+            command: version
+
+        - name: Assert restic is the version the role pins
+          ansible.builtin.assert:
+            that: "restic_command_result.stdout.startswith('restic ' ~ restic_defaults.restic_version ~ ' ')"
+            fail_msg: "Expected restic {{ restic_defaults.restic_version }}, got {{ restic_command_result.stdout }} {{ restic_command_result.stderr }}"
+            success_msg: "{{ restic_command_result.stdout }}"
+
+        - name: List the snapshots in the restic repository
+          ansible.builtin.include_role:
+            name: "{{ restic_molecule_role }}"
+            tasks_from: command.yml
+          vars:
+            command: snapshots --json
+
+        - name: Parse the list of snapshots
+          ansible.builtin.set_fact:
+            restic_snapshots: "{{ restic_command_result.stdout | from_json if restic_command_result.rc == 0 else [] }}"
+
+        # The host name matters beyond being tidy: restic only finds the
+        # previous snapshot to compare with if it was made by the same host,
+        # and Docker names each container differently unless told otherwise.
+        - name: Assert the snapshots were made as configured
+          ansible.builtin.assert:
+            that:
+              - restic_snapshots | length > 0
+              - restic_snapshots | map(attribute='hostname') | unique | list == ['restic']
+              - restic_snapshots | map(attribute='paths') | unique | list == [['/data']]
+              - restic_snapshots | map(attribute='tags', default=[]) | unique | list == [[restic_molecule_tag]]
+              - restic_snapshots | map(attribute='time') | reject('search', '[+]14:00$') | list | length == 0
+              - restic_snapshots | map(attribute='program_version') | unique | list == ['restic ' ~ restic_defaults.restic_version]
+            fail_msg: "The snapshots are not what they should be: {{ restic_snapshots }} {{ restic_command_result.stderr }}"
+            success_msg: "The timer made {{ restic_snapshots | length }} snapshot(s) of /data as host `restic`"
+
+        # ------------------------------------------------------------------
+        # The snapshot holds what it should, and gives it back
+        # ------------------------------------------------------------------
+
+        - name: List the files in the latest snapshot
+          ansible.builtin.include_role:
+            name: "{{ restic_molecule_role }}"
+            tasks_from: command.yml
+          vars:
+            command: ls latest
+
+        - name: Assert the snapshot holds the source file and not the excluded one
+          ansible.builtin.assert:
+            that:
+              - "('/data/' ~ restic_molecule_backed_up_file_name) in restic_command_result.stdout_lines"
+              - "('/data/' ~ restic_molecule_excluded_file_name) not in restic_command_result.stdout_lines"
+            fail_msg: "The snapshot does not hold what it should: {{ restic_command_result.stdout_lines }} {{ restic_command_result.stderr }}"
+            success_msg: "The snapshot holds {{ restic_molecule_backed_up_file_name }} and not {{ restic_molecule_excluded_file_name }}"
+
+        - name: Read the backed up file out of the latest snapshot
+          ansible.builtin.include_role:
+            name: "{{ restic_molecule_role }}"
+            tasks_from: command.yml
+          vars:
+            command: "dump latest /data/{{ restic_molecule_backed_up_file_name }}"
+
+        - name: Assert the restored file holds what was backed up
+          ansible.builtin.assert:
+            that: restic_command_result.stdout == restic_molecule_canary ~ '-' ~ restic_molecule_backed_up_file_name
+            fail_msg: "The restored file holds something else: {{ restic_command_result.stdout }} {{ restic_command_result.stderr }}"
+            success_msg: "The restored file holds {{ restic_command_result.stdout }}"
+
+        - name: Check the restic repository for errors
+          ansible.builtin.include_role:
+            name: "{{ restic_molecule_role }}"
+            tasks_from: command.yml
+          vars:
+            command: check --read-data
+
+        - name: Assert the restic repository has no errors
+          ansible.builtin.assert:
+            that:
+              - restic_command_result.rc == 0
+              - "'no errors were found' in restic_command_result.stdout"
+            fail_msg: "The repository has errors: {{ restic_command_result.stdout_lines }} {{ restic_command_result.stderr }}"
+            success_msg: "restic found no errors in the repository"
+
+      rescue:
+        # Whatever went wrong, the reason is almost always in the systemd service log.
+        - name: Retrieve the restic systemd service log
+          ansible.builtin.command:
+            cmd: journalctl --no-pager --output=cat --lines=200 --unit=restic.service
+          register: restic_service_log
+          changed_when: false
+
+        - name: Show the restic systemd service log
+          ansible.builtin.debug:
+            var: restic_service_log.stdout_lines
+
+        - name: Fail because verification did not pass
+          ansible.builtin.fail:
+            msg: "restic verification failed. The systemd service log is printed above."
